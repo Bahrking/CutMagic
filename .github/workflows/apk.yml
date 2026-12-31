@@ -361,10 +361,40 @@ jobs:
           import androidx.compose.foundation.shape.CircleShape
           import androidx.compose.ui.draw.clip
           import androidx.compose.ui.unit.sp
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.result.PickVisualMediaRequest
+          import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 
           fun bgPaint(colors: List<Int>, h: Float) = android.graphics.Paint().apply {
             color = colors[0]
             if (colors.size > 1) shader = android.graphics.LinearGradient(0f, 0f, 0f, h, colors[0], colors[1], android.graphics.Shader.TileMode.CLAMP)
+          }
+
+          fun drawBg(c: android.graphics.Canvas, w: Float, h: Float, colors: List<Int>?, image: android.graphics.Bitmap?) {
+            if (image != null) {
+              val k = maxOf(w / image.width, h / image.height)
+              c.save(); c.clipRect(0f, 0f, w, h)
+              c.translate((w - image.width * k) / 2, (h - image.height * k) / 2); c.scale(k, k)
+              c.drawBitmap(image, 0f, 0f, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+              c.restore()
+            } else if (colors != null) c.drawRect(0f, 0f, w, h, bgPaint(colors, h))
+          }
+
+          private fun checker(c: android.graphics.Canvas, w: Int, h: Int) {
+            val cell = maxOf(w, h) / 40f + 1
+            val paint = android.graphics.Paint()
+            var y = 0f
+            var row = 0
+            while (y < h) {
+              var x = 0f
+              var col = row
+              while (x < w) {
+                paint.color = if (col % 2 == 0) 0xFF3A3550.toInt() else 0xFF2A2640.toInt()
+                c.drawRect(x, y, minOf(x + cell, w.toFloat()), minOf(y + cell, h.toFloat()), paint)
+                x += cell; col++
+              }
+              y += cell; row++
+            }
           }
 
           private val library = listOf("FFFFFF", "000000", "E5E7EB", "7C4DFF", "EF4444", "22C55E", "2563EB", "FACC15",
@@ -379,6 +409,12 @@ jobs:
             var soft by remember { mutableFloatStateOf(.3f) }
             var zoom by remember(src) { mutableFloatStateOf(1f) }
             var pan by remember(src) { mutableStateOf(Offset.Zero) }
+            var category by remember { mutableIntStateOf(0) }
+            var export by remember { mutableStateOf(false) }
+            var jpg by remember { mutableStateOf(false) }
+            var outScale by remember { mutableFloatStateOf(1f) }
+            var quality by remember { mutableFloatStateOf(90f) }
+            val bgPicker = rememberLauncherForActivityResult(PickVisualMedia()) { it?.let { u -> vm.openBackground(u) } }
             Column(Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
               if (src == null) { Button(pick) { Text("اختر صورة") }; Text(vm.message); return@Column }
               fun fit(w: Float, h: Float) = minOf(w / src.width, h / src.height) * zoom
@@ -413,7 +449,8 @@ jobs:
                 drawIntoCanvas {
                   val c = it.nativeCanvas
                   c.save(); c.translate(o.x, o.y); c.scale(k, k)
-                  vm.background?.let { bg -> c.drawRect(0f, 0f, src.width.toFloat(), src.height.toFloat(), bgPaint(bg, src.height.toFloat())) }
+                  if (vm.background == null && vm.bgImage == null) checker(c, src.width, src.height)
+                  drawBg(c, src.width.toFloat(), src.height.toFloat(), vm.background, vm.bgImage)
                   Cutout.draw(c, src, vm.mask!!); c.restore()
                 }
               }
@@ -424,7 +461,7 @@ jobs:
                 TextButton(vm::redo, enabled = vm.canRedo && !vm.busy) { Text("↷ إعادة") }
                 TextButton({ zoom = 1f; pan = Offset.Zero }) { Text("${(zoom * 100).toInt()}%") }
                 TextButton(pick, enabled = !vm.busy) { Text("🖼 صورة") }
-                Button(vm::export, enabled = !vm.busy) { Text("حفظ PNG") }
+                Button({ export = true }, enabled = !vm.busy) { Text("تصدير") }
               }
               Column(Modifier.fillMaxWidth().height(150.dp), Arrangement.Center, Alignment.CenterHorizontally) {
                 when (tool) {
@@ -438,13 +475,19 @@ jobs:
                     Text("النعومة ${(soft * 100).toInt()}%", fontSize = 12.sp); Slider(soft, { soft = it }, Modifier.height(32.dp))
                   }
                   else -> {
-                    Text("مكتبة الخلفيات")
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp), Arrangement.spacedBy(10.dp)) {
-                      FilterChip(vm.background == null, { vm.background = null }, { Text("شفاف") })
-                      library.forEach { colors ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      listOf("ألوان", "تدرجات", "صوري").forEachIndexed { i, name ->
+                        FilterChip(category == i, { category = i }, { Text(name) })
+                      }
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                      FilterChip(vm.background == null && vm.bgImage == null, { vm.chooseColors(null) }, { Text("شفاف") })
+                      if (category == 2) {
+                        Button({ bgPicker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }, enabled = !vm.busy) { Text("🖼 من المعرض") }
+                      } else library.filter { it.size == category + 1 }.forEach { colors ->
                         val fill = colors.map { Color(it) }.let { if (it.size == 1) it + it else it }
                         Box(Modifier.size(56.dp).clip(CircleShape).background(Brush.verticalGradient(fill))
-                          .border(if (vm.background == colors) 3.dp else 1.dp, Color.White, CircleShape).clickable { vm.background = colors })
+                          .border(if (vm.background == colors) 3.dp else 1.dp, Color.White, CircleShape).clickable { vm.chooseColors(colors) })
                       }
                     }
                   }
@@ -456,9 +499,117 @@ jobs:
                 }
               }
             }
+            if (export && src != null) AlertDialog(
+              onDismissRequest = { export = false },
+              title = { Text("إعدادات التصدير") },
+              text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Text("نوع الملف")
+                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!jpg, { jpg = false }, { Text("PNG") })
+                    FilterChip(jpg, { jpg = true }, { Text("JPG") })
+                  }
+                  Text("الأبعاد ${(src.width * outScale).toInt()} × ${(src.height * outScale).toInt()}")
+                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (k in listOf(1f, .75f, .5f)) FilterChip(outScale == k, { outScale = k }, { Text("${(k * 100).toInt()}%") })
+                  }
+                  if (jpg) {
+                    Text("الجودة ${quality.toInt()}%")
+                    Slider(quality, { quality = it }, valueRange = 50f..100f)
+                    if (vm.background == null && vm.bgImage == null) Text("JPG لا يدعم الشفافية، ستصبح الخلفية بيضاء")
+                  }
+                }
+              },
+              confirmButton = { Button({ export = false; vm.export(jpg, outScale, quality.toInt()) }) { Text("حفظ") } },
+              dismissButton = { TextButton({ export = false }) { Text("إلغاء") } }
+            )
           }
           E
-          sed -i 's|mutableStateOf<Int?>(null)|mutableStateOf<List<Int>?>(null)|; s|bg?.let { c.drawColor(it) }|bg?.let { c.drawPaint(bgPaint(it, s.height.toFloat())) }|' $J/ui/EditorViewModel.kt
+          cat > $J/ui/EditorViewModel.kt <<'E'
+          package com.bgpro.ui
+          import android.app.Application
+          import android.content.ContentValues
+          import android.graphics.*
+          import android.net.Uri
+          import android.provider.MediaStore
+          import androidx.compose.runtime.*
+          import androidx.lifecycle.*
+          import com.bgpro.data.Images
+          import com.bgpro.processing.Cutout
+          import kotlinx.coroutines.*
+
+          class EditorViewModel(app: Application) : AndroidViewModel(app) {
+            private val images = Images(app)
+            var source by mutableStateOf<Bitmap?>(null); private set
+            var mask: Bitmap? = null; private set
+            var version by mutableIntStateOf(0); private set
+            var busy by mutableStateOf(false); private set
+            var message by mutableStateOf("")
+            var background by mutableStateOf<List<Int>?>(null); private set
+            var bgImage by mutableStateOf<Bitmap?>(null); private set
+            private val undo = mutableStateListOf<Bitmap>()
+            private val redo = mutableStateListOf<Bitmap>()
+            val canUndo get() = undo.isNotEmpty()
+            val canRedo get() = redo.isNotEmpty()
+
+            private fun task(block: suspend () -> Unit) = viewModelScope.launch {
+              busy = true
+              message = ""
+              try { block() }
+              catch (e: CancellationException) { throw e }
+              catch (e: Throwable) { message = "تعذّر التنفيذ: ${e.message}" }
+              busy = false
+            }
+            fun open(uri: Uri) = task {
+              val b = withContext(Dispatchers.IO) { images.load(uri) }
+              mask = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ALPHA_8).apply { eraseColor(Color.BLACK) }
+              source = b; undo.clear(); redo.clear(); version++
+            }
+            fun openBackground(uri: Uri) = task {
+              bgImage = withContext(Dispatchers.IO) { images.load(uri) }
+              background = null
+            }
+            fun chooseColors(colors: List<Int>?) { background = colors; bgImage = null }
+            fun removeBackground() {
+              val s = source ?: return
+              busy = true; message = ""
+              Cutout.segment(getApplication(), s, { m -> if (source === s) { snapshot(); mask = m; version++ }; busy = false },
+                { busy = false; message = "${it.message}" })
+            }
+            private fun copy() = mask!!.copy(Bitmap.Config.ALPHA_8, true)
+            fun snapshot() { undo.add(copy()); if (undo.size > 12) undo.removeAt(0); redo.clear() }
+            fun stroke(a: androidx.compose.ui.geometry.Offset, b: androidx.compose.ui.geometry.Offset, width: Float, soft: Float, erase: Boolean) {
+              Canvas(mask!!).drawLine(a.x, a.y, b.x, b.y, Cutout.brush(width, soft, erase)); version++
+            }
+            fun undo() { if (canUndo) { redo.add(copy()); mask = undo.removeAt(undo.lastIndex); version++ } }
+            fun redo() { if (canRedo) { undo.add(copy()); mask = redo.removeAt(redo.lastIndex); version++ } }
+            fun export(jpg: Boolean, scale: Float, quality: Int) {
+              val s = source ?: return
+              val m = copy(); val colors = background; val image = bgImage
+              task {
+                withContext(Dispatchers.IO) {
+                  val full = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ARGB_8888)
+                  val c = Canvas(full)
+                  if (jpg) c.drawColor(Color.WHITE)
+                  drawBg(c, s.width.toFloat(), s.height.toFloat(), colors, image)
+                  Cutout.draw(c, s, m.copy(Bitmap.Config.ARGB_8888, false))
+                  val out = Bitmap.createScaledBitmap(full, maxOf(1, (s.width * scale).toInt()), maxOf(1, (s.height * scale).toInt()), true)
+                  val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, "cutout_${System.currentTimeMillis()}.${if (jpg) "jpg" else "png"}")
+                    put(MediaStore.MediaColumns.MIME_TYPE, if (jpg) "image/jpeg" else "image/png")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/BGRemoverPro")
+                  }
+                  val resolver = getApplication<Application>().contentResolver
+                  val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+                  resolver.openOutputStream(uri)!!.use { check(out.compress(if (jpg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG, quality, it)) }
+                }
+                message = "حُفظت الصورة في Pictures/BGRemoverPro"
+              }
+            }
+            fun projects() = images.projects()
+            fun thumbnail(u: Uri): Bitmap = getApplication<Application>().contentResolver.loadThumbnail(u, android.util.Size(300, 300), null)
+          }
+          E
           sed -i 's|var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }|var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(1) }|' $J/MainActivity.kt
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
