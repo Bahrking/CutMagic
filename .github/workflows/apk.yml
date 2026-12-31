@@ -28,8 +28,42 @@ jobs:
                   fail(Exception("جاري تنزيل النموذج، انتظر دقيقتين ثم اضغط قص ذكي مرة أخرى"))
                 } else client.process(InputImage.fromBitmap(src, 0)).addOnSuccessListener { r ->
                   val f = r.foregroundConfidenceMask!!
-                  val px = IntArray(src.width * src.height) {
-                    val t = ((f.get(it) - .2f) / .65f).coerceIn(0f, 1f)
+                  val w = src.width
+                  val h = src.height
+                  val conf = FloatArray(w * h) { f.get(it) }
+                  // keep only the large connected regions, dropping leftover background spots
+                  val label = IntArray(w * h)
+                  val queue = IntArray(w * h)
+                  val sizes = mutableListOf(0)
+                  for (start in conf.indices) {
+                    if (conf[start] < .5f || label[start] != 0) continue
+                    val id = sizes.size
+                    var head = 0
+                    var tail = 0
+                    fun push(j: Int) { if (conf[j] >= .5f && label[j] == 0) { label[j] = id; queue[tail++] = j } }
+                    push(start)
+                    while (head < tail) {
+                      val i = queue[head++]
+                      if (i % w > 0) push(i - 1)
+                      if (i % w < w - 1) push(i + 1)
+                      if (i >= w) push(i - w)
+                      if (i < w * (h - 1)) push(i + w)
+                    }
+                    sizes.add(tail)
+                  }
+                  val min = (sizes.maxOrNull() ?: 0) / 20
+                  // shrink the edge by 2px to remove the halo, with a soft transition
+                  val px = IntArray(w * h) { i ->
+                    val x = i % w
+                    val y = i / w
+                    var low = conf[i]
+                    var keep = false
+                    for (dy in -2..2) for (dx in -2..2) {
+                      val j = (y + dy).coerceIn(0, h - 1) * w + (x + dx).coerceIn(0, w - 1)
+                      low = minOf(low, conf[j])
+                      if (label[j] != 0 && sizes[label[j]] >= min) keep = true
+                    }
+                    val t = if (keep) ((low - .45f) / .4f).coerceIn(0f, 1f) else 0f
                     (t * t * (3 - 2 * t) * 255).toInt() shl 24
                   }
                   val m = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ALPHA_8)
