@@ -5,12 +5,56 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Split README into files
+      - name: Prepare files
         run: |
           awk '/^========== .* ==========\r?$/ { f=$2; if (f ~ /^\.github/) f=""; else system("mkdir -p $(dirname " f ")"); next }
                f { sub(/\r$/, ""); print > f }' README.md
+          J=app/src/main/java/com/bgpro
+          cat > $J/processing/Cutout.kt <<'E'
+          package com.bgpro.processing
+          import android.content.Context
+          import android.graphics.*
+          import com.google.android.gms.common.moduleinstall.*
+          import com.google.mlkit.vision.common.InputImage
+          import com.google.mlkit.vision.segmentation.subject.*
+
+          object Cutout {
+            fun segment(ctx: Context, src: Bitmap, done: (Bitmap) -> Unit, fail: (Exception) -> Unit) {
+              val client = SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
+              val installer = ModuleInstall.getClient(ctx)
+              installer.areModulesAvailable(client).addOnSuccessListener { a ->
+                if (!a.areModulesAvailable()) {
+                  installer.installModules(ModuleInstallRequest.newBuilder().addApi(client).build()).addOnFailureListener(fail)
+                  fail(Exception("جاري تنزيل النموذج، انتظر دقيقتين ثم اضغط قص ذكي مرة أخرى"))
+                } else client.process(InputImage.fromBitmap(src, 0)).addOnSuccessListener { r ->
+                  val f = r.foregroundConfidenceMask!!
+                  val px = IntArray(src.width * src.height) {
+                    val t = ((f.get(it) - .2f) / .65f).coerceIn(0f, 1f)
+                    (t * t * (3 - 2 * t) * 255).toInt() shl 24
+                  }
+                  val m = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ALPHA_8)
+                  m.setPixels(px, 0, src.width, 0, 0, src.width, src.height)
+                  done(m)
+                }.addOnFailureListener(fail)
+              }.addOnFailureListener(fail)
+            }
+            fun draw(c: Canvas, src: Bitmap, mask: Bitmap) {
+              val n = c.saveLayer(0f, 0f, src.width.toFloat(), src.height.toFloat(), null)
+              c.drawBitmap(src, 0f, 0f, null)
+              c.drawBitmap(mask, 0f, 0f, Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) })
+              c.restoreToCount(n)
+            }
+            fun brush(width: Float, soft: Float, erase: Boolean) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+              style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeWidth = width * (1 - soft / 2); color = Color.BLACK
+              if (soft > 0) maskFilter = BlurMaskFilter(width * soft / 3, BlurMaskFilter.Blur.NORMAL)
+              if (erase) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+            }
+          }
+          E
+          sed -i 's|Cutout.segment(s,|Cutout.segment(getApplication(), s,|; s|"فشل القص.*المحاولة\."|"${it.message}"|' $J/ui/EditorViewModel.kt
+          sed -i '/subject-segmentation/a implementation("com.google.android.gms:play-services-base:18.5.0")' app/build.gradle.kts
           sed -i 's/BG Remover Pro/CutMagic/' app/src/main/AndroidManifest.xml
-          sed -i 's/BG REMOVER PRO/CUTMAGIC/' app/src/main/java/com/bgpro/MainActivity.kt
+          sed -i 's/BG REMOVER PRO/CUTMAGIC/' $J/MainActivity.kt
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
