@@ -52,6 +52,7 @@ jobs:
           }
           E
           sed -i 's|Cutout.segment(s,|Cutout.segment(getApplication(), s,|; s|"فشل القص.*المحاولة\."|"${it.message}"|' $J/ui/EditorViewModel.kt
+          sed -i 's|Cutout.draw(c, s, m)|Cutout.draw(c, s, m.copy(Bitmap.Config.ARGB_8888, false))|' $J/ui/EditorViewModel.kt
           sed -i '/subject-segmentation/a implementation("com.google.android.gms:play-services-base:18.5.0")' app/build.gradle.kts
           sed -i 's/BG Remover Pro/CutMagic/' app/src/main/AndroidManifest.xml
           sed -i 's/BG REMOVER PRO/CUTMAGIC/' $J/MainActivity.kt
