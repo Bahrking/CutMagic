@@ -56,6 +56,191 @@ jobs:
           sed -i '/subject-segmentation/a implementation("com.google.android.gms:play-services-base:18.5.0")' app/build.gradle.kts
           sed -i 's/BG Remover Pro/CutMagic/' app/src/main/AndroidManifest.xml
           sed -i 's/BG REMOVER PRO/CUTMAGIC/' $J/MainActivity.kt
+      - name: Add enhance tool
+        run: |
+          J=app/src/main/java/com/bgpro
+          mkdir -p $J/enhance
+          cat > $J/HomeActivity.kt <<'E'
+          package com.bgpro
+          import android.content.Intent
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalLayoutDirection
+          import androidx.compose.ui.unit.*
+          import com.bgpro.enhance.EnhanceActivity
+
+          class HomeActivity : ComponentActivity() {
+            override fun onCreate(s: Bundle?) {
+              super.onCreate(s)
+              setContent {
+                MaterialTheme(darkColorScheme(primary = Color(0xFF9D6BFF), onPrimary = Color.White)) {
+                  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    Surface(Modifier.fillMaxSize(), color = Color(0xFF08070C)) {
+                      Column(Modifier.padding(24.dp), Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) {
+                        Text("CUTMAGIC", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
+                        Button({ startActivity(Intent(this@HomeActivity, MainActivity::class.java)) }, Modifier.fillMaxWidth().height(96.dp)) { Text("قص الخلفية") }
+                        Button({ startActivity(Intent(this@HomeActivity, EnhanceActivity::class.java)) }, Modifier.fillMaxWidth().height(96.dp)) { Text("تحسين جودة الصورة") }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          E
+          cat > $J/enhance/Enhancer.kt <<'E'
+          package com.bgpro.enhance
+          import android.graphics.Bitmap
+
+          object Enhancer {
+            fun apply(src: Bitmap, strength: Float): Bitmap {
+              val k = minOf(2f, 2560f / maxOf(src.width, src.height)).coerceAtLeast(1f)
+              val big = Bitmap.createScaledBitmap(src, (src.width * k).toInt(), (src.height * k).toInt(), true)
+              val w = big.width
+              val h = big.height
+              val p = IntArray(w * h)
+              big.getPixels(p, 0, w, 0, 0, w, h)
+              val hist = IntArray(256)
+              for (c in p) if (c ushr 24 > 0) hist[luma(c)]++
+              val cut = hist.sum() / 200
+              var lo = 0
+              var n = hist[0]
+              while (lo < 255 && n <= cut) n += hist[++lo]
+              var hi = 255
+              n = hist[255]
+              while (hi > 0 && n <= cut) n += hist[--hi]
+              if (hi - lo < 64) { lo = 0; hi = 255 }
+              val out = IntArray(w * h)
+              for (y in 0 until h) for (x in 0 until w) {
+                val i = y * w + x
+                val c = p[i]
+                val a = p[if (y > 0) i - w else i]
+                val b = p[if (y < h - 1) i + w else i]
+                val l = p[if (x > 0) i - 1 else i]
+                val r = p[if (x < w - 1) i + 1 else i]
+                val gray = luma(c)
+                var detail = gray - (luma(a) + luma(b) + luma(l) + luma(r)) / 4f
+                if (detail > -3 && detail < 3) detail = 0f
+                val sharp = detail * 1.6f * strength
+                fun channel(shift: Int): Int {
+                  val v = ((c shr shift) and 255).toFloat()
+                  val sat = gray + (v - gray) * (1f + .2f * strength)
+                  val stretched = (sat - lo) * 255f / (hi - lo)
+                  return (sat + (stretched - sat) * strength + sharp).toInt().coerceIn(0, 255)
+                }
+                out[i] = (c and -16777216) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+              }
+              return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+            }
+            private fun luma(c: Int) = (((c shr 16) and 255) * 77 + ((c shr 8) and 255) * 150 + (c and 255) * 29) shr 8
+          }
+          E
+          cat > $J/enhance/EnhanceActivity.kt <<'E'
+          package com.bgpro.enhance
+          import android.content.ContentValues
+          import android.graphics.Bitmap
+          import android.graphics.ImageDecoder
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.MediaStore
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.PickVisualMediaRequest
+          import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.asImageBitmap
+          import androidx.compose.ui.platform.LocalLayoutDirection
+          import androidx.compose.ui.unit.*
+          import kotlinx.coroutines.*
+
+          class EnhanceActivity : ComponentActivity() {
+            override fun onCreate(s: Bundle?) {
+              super.onCreate(s)
+              setContent {
+                MaterialTheme(darkColorScheme(primary = Color(0xFF9D6BFF), onPrimary = Color.White)) {
+                  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    Surface(Modifier.fillMaxSize(), color = Color(0xFF08070C)) { Screen() }
+                  }
+                }
+              }
+            }
+
+            @Composable fun Screen() {
+              var source by remember { mutableStateOf<Bitmap?>(null) }
+              var result by remember { mutableStateOf<Bitmap?>(null) }
+              var strength by remember { mutableFloatStateOf(.6f) }
+              var original by remember { mutableStateOf(false) }
+              var busy by remember { mutableStateOf(false) }
+              var message by remember { mutableStateOf("") }
+              val scope = rememberCoroutineScope()
+              fun task(block: suspend () -> Unit) {
+                scope.launch {
+                  busy = true
+                  message = ""
+                  try { block() }
+                  catch (e: CancellationException) { throw e }
+                  catch (e: Throwable) { message = "تعذّر التنفيذ: ${e.message}" }
+                  busy = false
+                }
+              }
+              val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+                if (uri != null) task {
+                  source = withContext(Dispatchers.IO) { load(uri) }
+                  result = null
+                }
+              }
+              Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+                Text("تحسين جودة الصورة", style = MaterialTheme.typography.headlineSmall)
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                  val shown = if (original) source else result ?: source
+                  if (shown != null) Image(shown.asImageBitmap(), null, Modifier.fillMaxSize())
+                }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(message)
+                Text("قوة التحسين")
+                Slider(strength, { strength = it }, enabled = !busy)
+                Button({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("اختر صورة") }
+                Button({ task { result = withContext(Dispatchers.Default) { Enhancer.apply(source!!, strength) } } }, Modifier.fillMaxWidth(), enabled = !busy && source != null) { Text("حسّن الصورة") }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                  OutlinedButton({ original = !original }, Modifier.weight(1f), enabled = result != null) { Text(if (original) "عرض بعد" else "عرض قبل") }
+                  Button({ task { withContext(Dispatchers.IO) { save(result!!) }; message = "حُفظت في Pictures/CutMagicEnhanced" } }, Modifier.weight(1f), enabled = !busy && result != null) { Text("حفظ") }
+                }
+              }
+            }
+
+            private fun load(uri: Uri): Bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { d, info, _ ->
+              d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+              val k = minOf(1f, 2560f / maxOf(info.size.width, info.size.height))
+              d.setTargetSize((info.size.width * k).toInt(), (info.size.height * k).toInt())
+            }
+
+            private fun save(b: Bitmap) {
+              val v = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "enhanced_${System.currentTimeMillis()}.png")
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/CutMagicEnhanced")
+              }
+              val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
+              contentResolver.openOutputStream(uri)!!.use { check(b.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            }
+          }
+          E
+          M=app/src/main/AndroidManifest.xml
+          sed -i 's#<intent-filter>.*</intent-filter>##' $M
+          sed -i 's#<application[^>]*>#&<activity android:name=".HomeActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity><activity android:name=".enhance.EnhanceActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>#' $M
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
