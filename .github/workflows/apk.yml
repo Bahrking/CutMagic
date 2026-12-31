@@ -67,6 +67,11 @@ jobs:
           import androidx.activity.ComponentActivity
           import androidx.activity.compose.setContent
           import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.material3.*
           import androidx.compose.runtime.*
           import androidx.compose.ui.Alignment
@@ -80,16 +85,28 @@ jobs:
             override fun onCreate(s: Bundle?) {
               super.onCreate(s)
               setContent {
-                MaterialTheme(darkColorScheme(primary = Color(0xFF9D6BFF), onPrimary = Color.White)) {
+                MaterialTheme(darkColorScheme()) {
                   CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    Surface(Modifier.fillMaxSize(), color = Color(0xFF08070C)) {
-                      Column(Modifier.padding(24.dp), Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) {
-                        Text("CUTMAGIC", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
-                        Button({ startActivity(Intent(this@HomeActivity, MainActivity::class.java)) }, Modifier.fillMaxWidth().height(96.dp)) { Text("قص الخلفية") }
-                        Button({ startActivity(Intent(this@HomeActivity, EnhanceActivity::class.java)) }, Modifier.fillMaxWidth().height(96.dp)) { Text("تحسين جودة الصورة") }
+                    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF6D28D9), Color(0xFF2A1052), Color(0xFF0B0614)))).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(16.dp)) {
+                      Text("✨ CutMagic", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                      Tile("استوديو الصور بين إيديك", "قص وتحسين من مكان واحد", "🪄", listOf(Color(0xFFEC4899), Color(0xFF8B5CF6)), Modifier.fillMaxWidth().height(180.dp)) { open(MainActivity::class.java) }
+                      Text("الأدوات", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Tile("قص الخلفية", "وخلفيات جديدة", "✂️", listOf(Color(0xFF7C3AED), Color(0xFF4C1D95)), Modifier.weight(1f).height(170.dp)) { open(MainActivity::class.java) }
+                        Tile("تحسين الجودة", "وتصدير احترافي", "💎", listOf(Color(0xFF2563EB), Color(0xFF581C87)), Modifier.weight(1f).height(170.dp)) { open(EnhanceActivity::class.java) }
                       }
                     }
                   }
+                }
+              }
+            }
+            private fun open(c: Class<*>) = startActivity(Intent(this, c))
+            @Composable fun Tile(title: String, sub: String, icon: String, colors: List<Color>, m: Modifier, click: () -> Unit) {
+              Column(m.clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(colors)).clickable(onClick = click).padding(16.dp), Arrangement.SpaceBetween) {
+                Text(icon, fontSize = 40.sp)
+                Column {
+                  Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                  Text(sub, color = Color.White.copy(alpha = .75f), fontSize = 13.sp)
                 }
               }
             }
@@ -117,6 +134,14 @@ jobs:
               n = hist[255]
               while (hi > 0 && n <= cut) n += hist[--hi]
               if (hi - lo < 64) { lo = 0; hi = 255 }
+              val sum = IntArray((w + 1) * (h + 1))
+              for (y in 0 until h) {
+                var row = 0
+                for (x in 0 until w) {
+                  row += luma(p[y * w + x])
+                  sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row
+                }
+              }
               val out = IntArray(w * h)
               for (y in 0 until h) for (x in 0 until w) {
                 val i = y * w + x
@@ -127,11 +152,14 @@ jobs:
                 val r = p[if (x < w - 1) i + 1 else i]
                 val gray = luma(c)
                 var detail = gray - (luma(a) + luma(b) + luma(l) + luma(r)) / 4f
-                if (detail > -3 && detail < 3) detail = 0f
-                val sharp = detail * 1.6f * strength
+                if (detail > -2 && detail < 2) detail = 0f
+                val x0 = maxOf(0, x - 20); val x1 = minOf(w, x + 21)
+                val y0 = maxOf(0, y - 20); val y1 = minOf(h, y + 21)
+                val mean = (sum[y1 * (w + 1) + x1] - sum[y0 * (w + 1) + x1] - sum[y1 * (w + 1) + x0] + sum[y0 * (w + 1) + x0]).toFloat() / ((x1 - x0) * (y1 - y0))
+                val sharp = (detail * 3f).coerceIn(-60f, 60f) * strength + (gray - mean) * .7f * strength
                 fun channel(shift: Int): Int {
                   val v = ((c shr shift) and 255).toFloat()
-                  val sat = gray + (v - gray) * (1f + .2f * strength)
+                  val sat = gray + (v - gray) * (1f + .35f * strength)
                   val stretched = (sat - lo) * 255f / (hi - lo)
                   return (sat + (stretched - sat) * strength + sharp).toInt().coerceIn(0, 255)
                 }
@@ -178,13 +206,18 @@ jobs:
               }
             }
 
+            @OptIn(ExperimentalMaterial3Api::class)
             @Composable fun Screen() {
               var source by remember { mutableStateOf<Bitmap?>(null) }
               var result by remember { mutableStateOf<Bitmap?>(null) }
-              var strength by remember { mutableFloatStateOf(.6f) }
+              var strength by remember { mutableFloatStateOf(1f) }
               var original by remember { mutableStateOf(false) }
               var busy by remember { mutableStateOf(false) }
               var message by remember { mutableStateOf("") }
+              var export by remember { mutableStateOf(false) }
+              var jpg by remember { mutableStateOf(true) }
+              var size by remember { mutableFloatStateOf(1f) }
+              var quality by remember { mutableFloatStateOf(90f) }
               val scope = rememberCoroutineScope()
               fun task(block: suspend () -> Unit) {
                 scope.launch {
@@ -216,9 +249,39 @@ jobs:
                 Button({ task { result = withContext(Dispatchers.Default) { Enhancer.apply(source!!, strength) } } }, Modifier.fillMaxWidth(), enabled = !busy && source != null) { Text("حسّن الصورة") }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                   OutlinedButton({ original = !original }, Modifier.weight(1f), enabled = result != null) { Text(if (original) "عرض بعد" else "عرض قبل") }
-                  Button({ task { withContext(Dispatchers.IO) { save(result!!) }; message = "حُفظت في Pictures/CutMagicEnhanced" } }, Modifier.weight(1f), enabled = !busy && result != null) { Text("حفظ") }
+                  Button({ export = true }, Modifier.weight(1f), enabled = !busy && result != null) { Text("تصدير") }
                 }
               }
+              if (export) AlertDialog(
+                onDismissRequest = { export = false },
+                title = { Text("إعدادات التصدير") },
+                text = {
+                  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("نوع الملف")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      FilterChip(jpg, { jpg = true }, { Text("JPG") })
+                      FilterChip(!jpg, { jpg = false }, { Text("PNG") })
+                    }
+                    Text("الأبعاد")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      for (k in listOf(1f, .75f, .5f)) FilterChip(size == k, { size = k }, { Text("${(k * 100).toInt()}%") })
+                    }
+                    if (jpg) {
+                      Text("الجودة ${quality.toInt()}%")
+                      Slider(quality, { quality = it }, valueRange = 50f..100f)
+                    }
+                  }
+                },
+                confirmButton = {
+                  Button({
+                    export = false
+                    task {
+                      withContext(Dispatchers.IO) { save(result!!, jpg, size, quality.toInt()) }
+                      message = "حُفظت في Pictures/CutMagicEnhanced"
+                    }
+                  }) { Text("حفظ") }
+                }
+              )
             }
 
             private fun load(uri: Uri): Bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { d, info, _ ->
@@ -227,14 +290,15 @@ jobs:
               d.setTargetSize((info.size.width * k).toInt(), (info.size.height * k).toInt())
             }
 
-            private fun save(b: Bitmap) {
+            private fun save(src: Bitmap, jpg: Boolean, size: Float, quality: Int) {
+              val b = Bitmap.createScaledBitmap(src, (src.width * size).toInt(), (src.height * size).toInt(), true)
               val v = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "enhanced_${System.currentTimeMillis()}.png")
-                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "enhanced_${System.currentTimeMillis()}.${if (jpg) "jpg" else "png"}")
+                put(MediaStore.MediaColumns.MIME_TYPE, if (jpg) "image/jpeg" else "image/png")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/CutMagicEnhanced")
               }
               val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
-              contentResolver.openOutputStream(uri)!!.use { check(b.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+              contentResolver.openOutputStream(uri)!!.use { check(b.compress(if (jpg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG, quality, it)) }
             }
           }
           E
