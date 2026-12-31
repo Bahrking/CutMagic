@@ -339,6 +339,127 @@ jobs:
           M=app/src/main/AndroidManifest.xml
           sed -i 's#<intent-filter>.*</intent-filter>##' $M
           sed -i 's#<application[^>]*>#&<activity android:name=".HomeActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity><activity android:name=".enhance.EnhanceActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>#' $M
+      - name: New editor and background library
+        run: |
+          J=app/src/main/java/com/bgpro
+          cat > $J/ui/Editor.kt <<'E'
+          package com.bgpro.ui
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.gestures.*
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.draw.clipToBounds
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.graphics.*
+          import androidx.compose.ui.graphics.drawscope.*
+          import androidx.compose.ui.input.pointer.*
+          import androidx.compose.ui.unit.dp
+          import com.bgpro.processing.Cutout
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.unit.sp
+
+          fun bgPaint(colors: List<Int>, h: Float) = android.graphics.Paint().apply {
+            color = colors[0]
+            if (colors.size > 1) shader = android.graphics.LinearGradient(0f, 0f, 0f, h, colors[0], colors[1], android.graphics.Shader.TileMode.CLAMP)
+          }
+
+          private val library = listOf("FFFFFF", "000000", "E5E7EB", "7C4DFF", "EF4444", "22C55E", "2563EB", "FACC15",
+            "EC4899 8B5CF6", "06B6D4 1E3A8A", "F97316 DB2777", "A7F3D0 059669", "FDE68A F97316", "0F172A 6D28D9", "BFDBFE FFFFFF", "FBCFE8 C4B5FD")
+            .map { s -> s.split(" ").map { android.graphics.Color.parseColor("#$it") } }
+
+          @Composable fun Editor(vm: EditorViewModel, pick: () -> Unit) {
+            val src = vm.source
+            var tool by remember { mutableIntStateOf(0) }
+            var erase by remember { mutableStateOf(true) }
+            var size by remember { mutableFloatStateOf(60f) }
+            var soft by remember { mutableFloatStateOf(.3f) }
+            var zoom by remember(src) { mutableFloatStateOf(1f) }
+            var pan by remember(src) { mutableStateOf(Offset.Zero) }
+            Column(Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+              if (src == null) { Button(pick) { Text("اختر صورة") }; Text(vm.message); return@Column }
+              fun fit(w: Float, h: Float) = minOf(w / src.width, h / src.height) * zoom
+              fun origin(w: Float, h: Float) = Offset(w / 2 - src.width * fit(w, h) / 2, h / 2 - src.height * fit(w, h) / 2) + pan
+              Canvas(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(Color(0xFF1B1726)).pointerInput(src, vm.busy) {
+                if (!vm.busy) awaitEachGesture {
+                  val down = awaitFirstDown()
+                  var last = down.position; var painting = false; var multi = false
+                  fun paint(p: Offset) {
+                    val w = this@pointerInput.size.width.toFloat(); val h = this@pointerInput.size.height.toFloat()
+                    val k = fit(w, h); val o = origin(w, h)
+                    if (!painting) { vm.snapshot(); painting = true }
+                    vm.stroke((last - o) / k, (p - o) / k, size / k, soft, erase); last = p
+                  }
+                  do {
+                    val e = awaitPointerEvent()
+                    if (e.changes.count { it.pressed } > 1) {
+                      if (painting) { vm.undo(); painting = false }
+                      multi = true
+                      val old = zoom
+                      zoom = (zoom * e.calculateZoom()).coerceIn(1f, 8f)
+                      val center = Offset(this@pointerInput.size.width / 2f, this@pointerInput.size.height / 2f)
+                      val c = e.calculateCentroid(useCurrent = false) - center
+                      pan = c - (c - pan) * (zoom / old) + e.calculatePan()
+                    } else if (!multi) e.changes.firstOrNull { it.pressed && it.positionChanged() }?.let { paint(it.position) }
+                    e.changes.forEach { it.consume() }
+                  } while (e.changes.any { it.pressed })
+                }
+              }) {
+                vm.version
+                val k = fit(this.size.width, this.size.height); val o = origin(this.size.width, this.size.height)
+                drawIntoCanvas {
+                  val c = it.nativeCanvas
+                  c.save(); c.translate(o.x, o.y); c.scale(k, k)
+                  vm.background?.let { bg -> c.drawRect(0f, 0f, src.width.toFloat(), src.height.toFloat(), bgPaint(bg, src.height.toFloat())) }
+                  Cutout.draw(c, src, vm.mask!!); c.restore()
+                }
+              }
+              if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+              if (vm.message.isNotEmpty()) Text(vm.message)
+              Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                TextButton(vm::undo, enabled = vm.canUndo && !vm.busy) { Text("↶ تراجع") }
+                TextButton(vm::redo, enabled = vm.canRedo && !vm.busy) { Text("↷ إعادة") }
+                TextButton({ zoom = 1f; pan = Offset.Zero }) { Text("${(zoom * 100).toInt()}%") }
+                TextButton(pick, enabled = !vm.busy) { Text("🖼 صورة") }
+                Button(vm::export, enabled = !vm.busy) { Text("حفظ PNG") }
+              }
+              Column(Modifier.fillMaxWidth().height(150.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+                when (tool) {
+                  0 -> Button(vm::removeBackground, Modifier.fillMaxWidth().height(56.dp), enabled = !vm.busy) { Text("✨ قص ذكي تلقائي") }
+                  1 -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      FilterChip(erase, { erase = true }, { Text("مسح") })
+                      FilterChip(!erase, { erase = false }, { Text("استعادة") })
+                    }
+                    Text("الحجم ${size.toInt()}", fontSize = 12.sp); Slider(size, { size = it }, Modifier.height(32.dp), valueRange = 5f..200f)
+                    Text("النعومة ${(soft * 100).toInt()}%", fontSize = 12.sp); Slider(soft, { soft = it }, Modifier.height(32.dp))
+                  }
+                  else -> {
+                    Text("مكتبة الخلفيات")
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp), Arrangement.spacedBy(10.dp)) {
+                      FilterChip(vm.background == null, { vm.background = null }, { Text("شفاف") })
+                      library.forEach { colors ->
+                        val fill = colors.map { Color(it) }.let { if (it.size == 1) it + it else it }
+                        Box(Modifier.size(56.dp).clip(CircleShape).background(Brush.verticalGradient(fill))
+                          .border(if (vm.background == colors) 3.dp else 1.dp, Color.White, CircleShape).clickable { vm.background = colors })
+                      }
+                    }
+                  }
+                }
+              }
+              NavigationBar(windowInsets = WindowInsets(0)) {
+                listOf("✂️" to "قص", "🖌️" to "فرشاة", "🎨" to "خلفيات").forEachIndexed { i, (icon, name) ->
+                  NavigationBarItem(tool == i, { tool = i }, { Text(icon, fontSize = 20.sp) }, label = { Text(name) })
+                }
+              }
+            }
+          }
+          E
+          sed -i 's|mutableStateOf<Int?>(null)|mutableStateOf<List<Int>?>(null)|; s|bg?.let { c.drawColor(it) }|bg?.let { c.drawPaint(bgPaint(it, s.height.toFloat())) }|' $J/ui/EditorViewModel.kt
+          sed -i 's|var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }|var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(1) }|' $J/MainActivity.kt
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
