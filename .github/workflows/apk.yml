@@ -1,0 +1,20 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Split README into files
+        run: |
+          awk '/^========== .* ==========\r?$/ { f=$2; if (f ~ /^\.github/) f=""; else system("mkdir -p $(dirname " f ")"); next }
+               f { sub(/\r$/, ""); print > f }' README.md
+          sed -i 's/BG Remover Pro/CutMagic/' app/src/main/AndroidManifest.xml
+          sed -i 's/BG REMOVER PRO/CUTMAGIC/' app/src/main/java/com/bgpro/MainActivity.kt
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: CutMagic, path: app/build/outputs/apk/debug/*.apk }
